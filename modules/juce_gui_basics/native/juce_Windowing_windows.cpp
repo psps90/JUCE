@@ -38,6 +38,9 @@
 
 namespace juce
 {
+#if defined (PSCODEPRO_IDE)
+extern std::atomic<bool> psSimPointerOn;   // juce_MouseInputSource.cpp, --master-sim (see dev/juce-patches)
+#endif
 
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wcast-function-type")
 
@@ -1580,6 +1583,13 @@ public:
 
         if (! r.withZeroOrigin().contains (localPhysical))
             return false;
+
+       #if defined (PSCODEPRO_IDE)
+        // --master-sim: its window is transparent and click-through, so the OS hit test below sees
+        // through it and every injected press would be dropped. Inside the rectangle is enough.
+        if (psSimPointerOn.load (std::memory_order_relaxed))
+            return true;
+       #endif
 
         const auto screenPos = (localPhysical + getClientRectInScreen().getPosition().toFloat()).roundToInt();
         const auto w = WindowFromPoint (D2DUtilities::toPOINT (screenPos));
@@ -5863,8 +5873,17 @@ bool detail::WindowingHelpers::isEmbeddedInForegroundProcess (Component* c)
     return fgProcess == ownerProcess;
 }
 
+#if defined (PSCODEPRO_IDE)
+extern std::atomic<bool>  psSimPointerOn;               // juce_MouseInputSource.cpp, --master-sim's hand
+extern std::atomic<float> psSimPointerX, psSimPointerY;
+#endif
+
 bool JUCE_CALLTYPE Process::isForegroundProcess()
 {
+   #if defined (PSCODEPRO_IDE)
+    if (psSimPointerOn.load (std::memory_order_relaxed))   // a simulated session is the app in front (as a DAW is for its plug-ins)
+        return true;
+   #endif
     if (auto fg = GetForegroundWindow())
         return getProcess (fg) == GetCurrentProcessId();
 
@@ -5892,6 +5911,10 @@ bool detail::MouseInputSourceList::canUseTouch() const
 
 Point<float> MouseInputSource::getCurrentRawMousePosition()
 {
+   #if defined (PSCODEPRO_IDE)
+    if (psSimPointerOn.load (std::memory_order_relaxed))
+        return { psSimPointerX.load (std::memory_order_relaxed), psSimPointerY.load (std::memory_order_relaxed) };
+   #endif
     const ScopedThreadDPIAwarenessSetter::NativeImpl scope { juce_messageWindowHandle };
 
     POINT mousePos;
@@ -5903,6 +5926,14 @@ Point<float> MouseInputSource::getCurrentRawMousePosition()
 
 void MouseInputSource::setRawMousePosition (Point<float> newPosition)
 {
+   #if defined (PSCODEPRO_IDE)
+    if (psSimPointerOn.load (std::memory_order_relaxed))   // --master-sim: a warp moves the simulated hand, never the real cursor
+    {
+        psSimPointerX = newPosition.x;
+        psSimPointerY = newPosition.y;
+        return;
+    }
+   #endif
     const ScopedThreadDPIAwarenessSetter::NativeImpl scope { juce_messageWindowHandle };
 
     const auto scaled = detail::ScalingHelpers::convertLogicalScreenPointToPhysical (newPosition);

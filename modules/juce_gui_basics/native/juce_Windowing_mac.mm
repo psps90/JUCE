@@ -243,8 +243,17 @@ bool Desktop::canUseSemiTransparentWindows() noexcept
     return true;
 }
 
+#if defined (PSCODEPRO_IDE)
+extern std::atomic<bool>  psSimPointerOn;               // juce_MouseInputSource.cpp, --master-sim's hand
+extern std::atomic<float> psSimPointerX, psSimPointerY;
+#endif
+
 Point<float> MouseInputSource::getCurrentRawMousePosition()
 {
+   #if defined (PSCODEPRO_IDE)
+    if (psSimPointerOn.load (std::memory_order_relaxed))
+        return { psSimPointerX.load (std::memory_order_relaxed), psSimPointerY.load (std::memory_order_relaxed) };
+   #endif
     JUCE_AUTORELEASEPOOL
     {
         auto p = [NSEvent mouseLocation];
@@ -267,6 +276,14 @@ static ComponentPeer* findPeerContainingPoint (Point<float> globalPos)
 
 void MouseInputSource::setRawMousePosition (Point<float> newPosition)
 {
+   #if defined (PSCODEPRO_IDE)
+    if (psSimPointerOn.load (std::memory_order_relaxed))   // --master-sim: a warp moves the simulated hand, never the real cursor
+    {
+        psSimPointerX = newPosition.x;
+        psSimPointerY = newPosition.y;
+        return;
+    }
+   #endif
     const auto oldPosition = Desktop::getInstance().getMainMouseSource().getRawScreenPosition();
 
     // this rubbish needs to be done around the warp call, to avoid causing a

@@ -35,6 +35,15 @@
 namespace juce
 {
 
+#if defined (PSCODEPRO_IDE)
+// PsCodePro --master-sim: a simulated hand. While psSimPointerOn is set, the LIVE mouse position
+// (getCurrentRawMousePosition, which tooltips, fake moves and getMouseXYRelative read) is this
+// point in logical screen coordinates instead of the OS cursor. Inert while off, which is always
+// outside a simulation. Exports never define PSCODEPRO_IDE. See dev/juce-patches.
+std::atomic<bool>  psSimPointerOn { false };
+std::atomic<float> psSimPointerX { 0.0f }, psSimPointerY { 0.0f };
+#endif
+
 //==============================================================================
 MouseInputSource::MouseInputSource (detail::MouseInputSourceImpl* s) noexcept   : pimpl (s)  {}
 MouseInputSource::MouseInputSource (const MouseInputSource& other) noexcept : pimpl (other.pimpl)  {}
