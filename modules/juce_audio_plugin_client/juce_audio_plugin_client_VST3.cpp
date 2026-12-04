@@ -709,6 +709,13 @@ private:
                     vstParamID = static_cast<Vst::ParamID> ((isUsingManagedParameters() && ! forceLegacyParamIDs) ? paramBypass : numParameters);
                     JUCE_END_IGNORE_WARNINGS_MSVC
                 }
+               #if JUCE_HEADLESS_PLUGIN_CLIENT
+                // PsCodePro: a framework product's power switch IS the plug-in's bypass (a regular parameter). It keeps
+                // the id every release so far gave the wrapper's own bypass ('byps'), so bypass automation written
+                // by a shipped version stays attached.
+                else if (isUsingManagedParameters() && ! forceLegacyParamIDs)
+                    vstParamID = static_cast<Vst::ParamID> (paramBypass);
+               #endif
 
                 bypassParamID = vstParamID;
             }
