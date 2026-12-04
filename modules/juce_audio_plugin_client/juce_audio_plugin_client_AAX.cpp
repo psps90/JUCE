@@ -39,8 +39,10 @@
 
 #include <juce_audio_plugin_client/detail/juce_IncludeSystemHeaders.h>
 #include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the headless wrappers host a PsNativeEditor (no juce_gui)
 #include <juce_audio_plugin_client/detail/juce_PluginScaleFactorUtilities.h>
 #include <juce_gui_basics/native/juce_WindowsHooks_windows.h>
+#endif
 
 #include <juce_audio_processors_headless/format_types/juce_LegacyAudioParameter.h>
 
@@ -430,6 +432,7 @@ namespace AAXClasses
         }
     }
 
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT
     static Colour getColourFromHighlightEnum (AAX_EHighlightColor colour) noexcept
     {
         switch (colour)
@@ -444,6 +447,7 @@ namespace AAXClasses
 
         return Colours::black;
     }
+   #endif
 
     static int juceChannelIndexToAax (int juceIndex, const AudioChannelSet& channelSet)
     {
@@ -518,6 +522,7 @@ namespace AAXClasses
     //==============================================================================
     class JuceAAX_Processor;
 
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the JUCE editor (juce::Component); headless: below
     class JuceAAX_GUI final : public AAX_CEffectGUI,
                               public ModifierKeyProvider
     {
@@ -763,6 +768,113 @@ namespace AAXClasses
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (JuceAAX_GUI)
     };
+   #else
+    //==============================================================================
+    /*  PsCodePro: the headless editor. Pro Tools hands the GUI a native container (NSView / HWND); the processor's
+        PsNativeEditor attaches its own view to it, reports its size (times Pro Tools' scaling factor on Windows)
+        and asks for another size through the container (AAX_IViewContainer::SetViewSize). */
+    class JuceAAX_GUI final : public AAX_CEffectGUI
+    {
+    public:
+        JuceAAX_GUI() = default;
+        ~JuceAAX_GUI() override { DeleteViewContainer(); }
+
+        static AAX_IEffectGUI* AAX_CALLBACK Create()   { return new JuceAAX_GUI(); }
+
+        void CreateViewContents() override;
+
+        void CreateViewContainer() override
+        {
+            CreateViewContents();
+
+            if (editor == nullptr || attached)
+                return;
+
+            if (void* nativeViewToAttachTo = GetViewContainerPtr())
+            {
+               #if JUCE_MAC
+                if (GetViewContainerType() == AAX_eViewContainer_Type_NSView)
+               #else
+                if (GetViewContainerType() == AAX_eViewContainer_Type_HWND)
+               #endif
+                {
+                    editor->requestHostResize = [this] (int w, int h)
+                    {
+                        if (auto* container = GetViewContainer())
+                        {
+                            AAX_Point size ((float) toHost (h), (float) toHost (w));
+                            return container->SetViewSize (size) == AAX_SUCCESS;
+                        }
+
+                        return false;
+                    };
+
+                    editor->setScaleFactor (scale);
+                    editor->attach (nativeViewToAttachTo);
+                    attached = true;
+                }
+            }
+        }
+
+        void DeleteViewContainer() override
+        {
+            if (editor != nullptr)
+            {
+                JUCE_AUTORELEASEPOOL
+                {
+                    if (attached)
+                        editor->detach();
+
+                    attached = false;
+                    editor = nullptr;
+                }
+            }
+        }
+
+        AAX_Result GetViewSize (AAX_Point* viewSize) const override
+        {
+            if (editor == nullptr)
+                return AAX_ERROR_NULL_OBJECT;
+
+            *viewSize = { (float) toHost (editor->getHeight()), (float) toHost (editor->getWidth()) };
+            return AAX_SUCCESS;
+        }
+
+        AAX_Result ParameterUpdated (AAX_CParamID) override                                  { return AAX_SUCCESS; }
+        AAX_Result SetControlHighlightInfo (AAX_CParamID, AAX_CBoolean, AAX_EHighlightColor) override { return AAX_SUCCESS; }
+
+       #if AAX_SDK_2p10p0_REVISION
+        AAX_Result UpdateScalingFactor (IACFUnknown*, float inScalingFactor) override
+        {
+           #if ! JUCE_MAC
+            scale = inScalingFactor > 0.0f ? inScalingFactor : 1.0f;
+
+            if (editor != nullptr)
+            {
+                editor->setScaleFactor (scale);
+
+                if (attached)
+                    editor->requestHostResize (editor->getWidth(), editor->getHeight());
+            }
+           #endif
+            return AAX_SUCCESS;
+        }
+       #endif
+
+    private:
+        int toHost (int logical) const   { return roundToInt ((float) logical * scale); }
+
+        int getParamIndexFromID (AAX_CParamID paramID) const noexcept;
+        AAX_CParamID getAAXParamIDFromJuceIndex (int index) const noexcept;
+
+        ScopedJuceInitialiser_GUI libraryInitialiser;
+        std::unique_ptr<PsNativeEditor> editor;
+        bool attached = false;
+        float scale = 1.0f;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (JuceAAX_GUI)
+    };
+   #endif
 
     // Copied here, because not all versions of the AAX SDK define all of these values
     enum JUCE_AAX_EFrameRate : std::underlying_type_t<AAX_EFrameRate>
@@ -2335,6 +2447,12 @@ namespace AAXClasses
     //==============================================================================
     void JuceAAX_GUI::CreateViewContents()
     {
+       #if JUCE_HEADLESS_PLUGIN_CLIENT
+        if (editor == nullptr)
+            if (auto* params = dynamic_cast<JuceAAX_Processor*> (GetEffectParameters()))
+                if (auto* provider = dynamic_cast<PsNativeEditorProvider*> (&params->getPluginInstance()))
+                    editor = provider->createNativeEditor();
+       #else
         if (component == nullptr)
         {
             if (auto* params = dynamic_cast<JuceAAX_Processor*> (GetEffectParameters()))
@@ -2342,6 +2460,7 @@ namespace AAXClasses
             else
                 jassertfalse;
         }
+       #endif
     }
 
     int JuceAAX_GUI::getParamIndexFromID (AAX_CParamID paramID) const noexcept
@@ -2483,7 +2602,12 @@ namespace AAXClasses
         properties->AddProperty (AAX_eProperty_OutputStemFormat,    static_cast<AAX_CPropertyValue> (aaxOutputFormat));
 
         // If the plugin doesn't have an editor, ask the host to provide one
-        properties->AddProperty (AAX_eProperty_UsesClientGUI,       static_cast<AAX_CPropertyValue> (! processor.hasEditor()));
+       #if JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: a headless processor has no AudioProcessorEditor; its editor is a PsNativeEditor
+        const auto hasOwnEditor = dynamic_cast<PsNativeEditorProvider*> (&processor) != nullptr;
+       #else
+        const auto hasOwnEditor = processor.hasEditor();
+       #endif
+        properties->AddProperty (AAX_eProperty_UsesClientGUI,       static_cast<AAX_CPropertyValue> (! hasOwnEditor));
 
         const auto& extensions = processor.getAAXClientExtensions();
 

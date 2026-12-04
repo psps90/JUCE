@@ -32,6 +32,10 @@
   ==============================================================================
 */
 
+#if defined (PSCODEPRO_IDE)
+namespace juce { extern std::atomic<bool> psSimPointerOn; }   // juce_MouseInputSource.cpp, --master-sim's hand
+#endif
+
 namespace juce::detail
 {
 
@@ -52,6 +56,13 @@ struct WindowingHelpers
     */
     static bool isForegroundOrEmbeddedProcess (Component* viewComponent)
     {
+       #if defined (PSCODEPRO_IDE)
+        // --master-sim: a simulated session is the app in front (as a DAW is for its plug-ins), so its menus,
+        // call-outs and tooltips stay. On Windows Process::isForegroundProcess says so itself; on the Mac that
+        // lives in juce_core, which cannot see the flag, so the gui-side checks ask here.
+        if (psSimPointerOn.load (std::memory_order_relaxed))
+            return true;
+       #endif
         return Process::isForegroundProcess() || isEmbeddedInForegroundProcess (viewComponent);
     }
 

@@ -119,7 +119,13 @@ private:
 
     TopLevelWindow* findCurrentlyActiveWindow() const
     {
-        if (Process::isForegroundProcess())
+       #if defined (PSCODEPRO_IDE)
+        const auto inFront = Process::isForegroundProcess() || psSimPointerOn.load (std::memory_order_relaxed);   // --master-sim, see WindowingHelpers
+       #else
+        const auto inFront = Process::isForegroundProcess();
+       #endif
+
+        if (inFront)
         {
             auto* focusedComp = Component::getCurrentlyFocusedComponent();
             auto* w = dynamic_cast<TopLevelWindow*> (focusedComp);

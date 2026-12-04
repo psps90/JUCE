@@ -35,10 +35,16 @@
 #pragma once
 
 #include <juce_audio_plugin_client/juce_audio_plugin_client.h>
+
+#if JUCE_HEADLESS_PLUGIN_CLIENT
+ // PsCodePro: the headless wrappers (ps_audio_plugin_client): no juce_audio_processors (GUI), no juce_graphics
+ #include <ps_audio_plugin_client/ps_audio_plugin_client.h>
+#else
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #define Component juce::Component
 
 #if JUCE_MAC
  #define Point juce::Point
+#endif
 #endif

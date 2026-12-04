@@ -56,4 +56,5 @@ juce_add_modules(
     juce_opengl
     juce_osc
     juce_product_unlocking
-    juce_video)
+    juce_video
+    ps_audio_plugin_client)   # PsCodePro: the headless plug-in wrappers

@@ -34,7 +34,7 @@
 
 #pragma once
 
-#if JUCE_MAC
+#if JUCE_MAC && ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: headless wrappers attach a PsNativeEditor instead
 
 #include <juce_audio_plugin_client/detail/juce_IncludeModuleHeaders.h>
 

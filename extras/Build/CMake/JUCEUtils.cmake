@@ -1448,6 +1448,7 @@ endfunction()
 
 function(_juce_link_plugin_wrapper shared_code_target kind)
     set(target_name ${shared_code_target}_${kind})
+    get_target_property(plugin_client ${shared_code_target} JUCE_PLUGIN_CLIENT_MODULE)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Android")
         add_library(${target_name} SHARED)
@@ -1487,11 +1488,11 @@ function(_juce_link_plugin_wrapper shared_code_target kind)
 
         target_link_libraries(${target_name}_Framework PRIVATE
             ${shared_code_target}
-            juce::juce_audio_plugin_client_${kind})
+            juce::${plugin_client}_${kind})
     else()
         target_link_libraries(${target_name} PRIVATE
             ${shared_code_target}
-            juce::juce_audio_plugin_client_${kind})
+            juce::${plugin_client}_${kind})
     endif()
 
     _juce_set_output_name(${target_name} $<TARGET_PROPERTY:${shared_code_target},JUCE_PRODUCT_NAME>)
@@ -1564,7 +1565,15 @@ endfunction()
 function(_juce_configure_plugin_targets target)
     _juce_set_output_name(${target} $<TARGET_PROPERTY:${target},JUCE_PRODUCT_NAME>_SharedCode)
 
-    target_link_libraries(${target} PRIVATE juce::juce_audio_plugin_client)
+    # PsCodePro: set(JUCE_PLUGIN_CLIENT_MODULE ps_audio_plugin_client) before juce_add_plugin = the headless
+    # wrappers (no juce_gui_* / juce_graphics); unset = JUCE's own.
+    if(JUCE_PLUGIN_CLIENT_MODULE)
+        set(plugin_client ${JUCE_PLUGIN_CLIENT_MODULE})
+    else()
+        set(plugin_client juce_audio_plugin_client)
+    endif()
+    set_target_properties(${target} PROPERTIES JUCE_PLUGIN_CLIENT_MODULE ${plugin_client})
+    target_link_libraries(${target} PRIVATE juce::${plugin_client})
 
     get_target_property(enabled_formats ${target} JUCE_FORMATS)
 

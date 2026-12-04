@@ -184,6 +184,7 @@ private:
 
 #if defined (PSCODEPRO_IDE)
 extern std::atomic<double> psDemoClockMs;   // juce_Time.cpp, --demo's virtual clock
+extern std::atomic<bool>   psSimPointerOn;  // juce_MouseInputSource.cpp, --master-sim's hand
 #endif
 
 //==============================================================================
@@ -714,7 +715,10 @@ public:
        #if defined (PSCODEPRO_IDE)
         // --demo: the render's window sits off every screen, where the window server reports no
         // window at all, so every pointer event the render sends through this peer would miss.
-        const auto askWindowServer = psDemoClockMs.load (std::memory_order_relaxed) < 0.0;
+        // --master-sim: its window is transparent and click-through, so the window server sees through it
+        // and every injected press would be dropped. Inside the view is enough (as on Windows).
+        const auto askWindowServer = psDemoClockMs.load (std::memory_order_relaxed) < 0.0
+                                  && ! psSimPointerOn.load (std::memory_order_relaxed);
        #else
         const auto askWindowServer = true;
        #endif

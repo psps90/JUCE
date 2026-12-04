@@ -477,6 +477,7 @@ void AudioProcessorValueTreeState::timerCallback()
                                 : jlimit (50, 500, getTimerInterval() + 20));
 }
 
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the attachments are for JUCE's controls (no juce_gui in a headless plug-in)
 //==============================================================================
 template <typename Attachment, typename Control>
 std::unique_ptr<Attachment> makeAttachment (const AudioProcessorValueTreeState& stateToUse,
@@ -510,6 +511,7 @@ AudioProcessorValueTreeState::ButtonAttachment::ButtonAttachment (AudioProcessor
     : attachment (makeAttachment<ButtonParameterAttachment> (stateToUse, parameterID, button))
 {
 }
+#endif
 
 //==============================================================================
 //==============================================================================

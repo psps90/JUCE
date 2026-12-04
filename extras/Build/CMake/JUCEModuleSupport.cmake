@@ -329,9 +329,10 @@ endfunction()
 
 # ==================================================================================================
 
-function(_juce_add_plugin_wrapper_target format path out_path)
+function(_juce_add_plugin_wrapper_target client format path out_path)
     _juce_module_sources("${path}" "${out_path}" out_var headers)
-    set(target_name juce_audio_plugin_client_${format})
+    # PsCodePro: `client` = juce_audio_plugin_client or the headless ps_audio_plugin_client
+    set(target_name ${client}_${format})
 
     _juce_add_interface_library("${target_name}" ${out_var})
     _juce_add_plugin_definitions("${target_name}" INTERFACE ${format})
@@ -348,7 +349,7 @@ function(_juce_add_plugin_wrapper_target format path out_path)
         endif()
     elseif(format STREQUAL "AU")
         target_include_directories("${target_name}" INTERFACE "${out_path}/juce_audio_plugin_client/AU")
-        _juce_link_frameworks("${target_name}" INTERFACE AudioUnit CoreAudioKit)
+        _juce_link_frameworks("${target_name}" INTERFACE AudioUnit CoreAudioKit QuartzCore)   # PsCodePro: CATransaction (juce_gui_basics linked it before)
     endif()
 endfunction()
 
@@ -466,7 +467,8 @@ function(juce_add_module module_path)
 
     set(all_module_sources)
 
-    if(${module_name} STREQUAL "juce_audio_plugin_client")
+    # PsCodePro: ps_audio_plugin_client (the headless wrappers) is a plug-in client module like JUCE's own
+    if((${module_name} STREQUAL "juce_audio_plugin_client") OR (${module_name} STREQUAL "ps_audio_plugin_client"))
         list(REMOVE_ITEM headers
             "${module_path}/LV2/juce_LV2ManifestHelper.cpp"
             "${module_path}/VST3/juce_VST3ManifestHelper.mm"
@@ -475,7 +477,7 @@ function(juce_add_module module_path)
         _juce_get_platform_plugin_kinds(plugin_kinds)
 
         foreach(kind IN LISTS plugin_kinds)
-            _juce_add_plugin_wrapper_target(${kind} "${module_path}" "${base_path}")
+            _juce_add_plugin_wrapper_target(${module_name} ${kind} "${module_path}" "${base_path}")
         endforeach()
 
         file(GLOB_RECURSE all_module_files

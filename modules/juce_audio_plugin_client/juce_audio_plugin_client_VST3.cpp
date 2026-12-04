@@ -57,10 +57,14 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
 #include <juce_audio_plugin_client/detail/juce_CheckSettingMacros.h>
 #include <juce_audio_plugin_client/detail/juce_IncludeSystemHeaders.h>
 #include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the headless wrappers host a PsNativeEditor (no juce_gui)
 #include <juce_audio_plugin_client/detail/juce_PluginScaleFactorUtilities.h>
+#endif
 #include <juce_audio_plugin_client/detail/juce_LinuxMessageThread.h>
 #include <juce_audio_plugin_client/detail/juce_VSTWindowUtilities.h>
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT
 #include <juce_gui_basics/native/juce_WindowsHooks_windows.h>
+#endif
 
 //==============================================================================
 #include <juce_audio_processors_headless/format_types/juce_LegacyAudioParameter.h>
@@ -1450,6 +1454,22 @@ public:
     //==============================================================================
     IPlugView* PLUGIN_API createView (const char* name) override
     {
+       #if JUCE_HEADLESS_PLUGIN_CLIENT
+        // PsCodePro: the processor's PsNativeEditor, never an AudioProcessorEditor
+        if (auto* provider = dynamic_cast<PsNativeEditorProvider*> (getPluginInstance()))
+        {
+            const auto mayCreateEditor = name != nullptr
+                                      && std::strcmp (name, Vst::ViewType::kEditor) == 0
+                                      && (! psNativeEditorOpen
+                                          || detail::PluginUtilities::getHostType().isAdobeAudition()
+                                          || detail::PluginUtilities::getHostType().isPremiere());
+
+            if (mayCreateEditor)
+                return new PsNativeVST3Editor (*this, *provider);
+        }
+
+        return nullptr;
+       #else
         if (auto* pluginInstance = getPluginInstance())
         {
             const auto mayCreateEditor = pluginInstance->hasEditor()
@@ -1464,6 +1484,7 @@ public:
         }
 
         return nullptr;
+       #endif
     }
 
     //==============================================================================
@@ -1689,7 +1710,11 @@ private:
     int lastLatencySamples = 0;
     bool blueCatPatchwork = isBlueCatHost (hostContext.get());
 
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT
     detail::PluginScaleFactorManager scaleManager;
+   #else
+    bool psNativeEditorOpen = false;   // PsCodePro: one PsNativeEditor at a time (as JUCE allows one AudioProcessorEditor)
+   #endif
 
     InterfaceResultWithDeferredAddRef queryInterfaceInternal (const TUID targetIID)
     {
@@ -1818,6 +1843,7 @@ private:
         }
     }
 
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the JUCE editor (juce::Component); headless: PsNativeVST3Editor below
     class EditorContextMenu final : public HostProvidedContextMenu
     {
     public:
@@ -2655,6 +2681,205 @@ private:
         //==============================================================================
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (JuceVST3Editor)
     };
+   #else
+    //==============================================================================
+    /*  PsCodePro: the headless editor. The processor's PsNativeEditor in the host's window (an NSView / HWND
+        the editor adds its own view to); no juce::Component, no juce_gui. Sizes: the editor speaks logical
+        units; on Windows the host's pixels are those times the scale it reports (setContentScaleFactor). */
+    class PsNativeVST3Editor final : public Vst::EditorView,
+                                     public IPlugViewContentScaleSupport
+    {
+    public:
+        PsNativeVST3Editor (JuceVST3EditController& ec, PsNativeEditorProvider& provider)
+            : EditorView (&ec, nullptr),
+              owner (&ec, IncrementRef::yes),
+              editor (provider.createNativeEditor())
+        {
+            owner->psNativeEditorOpen = true;
+
+            if (editor != nullptr)
+                editor->requestHostResize = [this] (int w, int h) { return askHostForSize (w, h); };
+        }
+
+        ~PsNativeVST3Editor() override
+        {
+            if (editor != nullptr && isAttached)
+                editor->detach();
+
+            editor.reset();
+            owner->psNativeEditorOpen = false;
+        }
+
+        tresult PLUGIN_API queryInterface (const TUID targetIID, void** obj) override
+        {
+            const auto result = testForMultiple (*this, targetIID, UniqueBase<IPlugViewContentScaleSupport>{});
+
+            if (result.isOk())
+                return result.extract (obj);
+
+            return Vst::EditorView::queryInterface (targetIID, obj);
+        }
+
+        // NOLINTBEGIN
+        REFCOUNT_METHODS (Vst::EditorView)
+        // NOLINTEND
+
+        tresult PLUGIN_API isPlatformTypeSupported (FIDString type) override
+        {
+            if (type != nullptr && editor != nullptr)
+            {
+               #if JUCE_WINDOWS
+                if (strcmp (type, kPlatformTypeHWND) == 0)
+               #elif JUCE_MAC
+                if (strcmp (type, kPlatformTypeNSView) == 0)
+               #else
+                if (false)
+               #endif
+                    return kResultTrue;
+            }
+
+            return kResultFalse;
+        }
+
+        tresult PLUGIN_API attached (void* parent, FIDString type) override
+        {
+            if (parent == nullptr || isPlatformTypeSupported (type) == kResultFalse)
+                return kResultFalse;
+
+            viewRunLoop.emplace (ScopedRunLoop::getRunLoopFromFrame (plugFrame));
+            systemWindow = parent;
+
+           #if JUCE_WINDOWS
+            // a host that never reports its scale (no IPlugViewContentScaleSupport call): the DPI of the window we
+            // were given, as JUCE's own VST3 editor does; the host is then asked for the size at that scale
+            bool scaleFromWindow = false;
+            if (! hostSetScale)
+            {
+                const auto s = dpiScaleOf ((HWND) parent);
+                if (s > 0.0f && ! approximatelyEqual (s, scale)) { scale = s; scaleFromWindow = true; }
+            }
+           #endif
+
+            editor->setScaleFactor (scale);
+            editor->attach (parent);
+            isAttached = true;
+            attachedToParent();
+
+           #if JUCE_WINDOWS
+            if (scaleFromWindow)
+                askHostForSize (editor->getWidth(), editor->getHeight());
+           #endif
+            return kResultTrue;
+        }
+
+        tresult PLUGIN_API removed() override
+        {
+            if (editor != nullptr && isAttached)
+                editor->detach();
+
+            isAttached = false;
+            viewRunLoop.reset();
+            return CPluginView::removed();
+        }
+
+        tresult PLUGIN_API onSize (ViewRect* newSize) override
+        {
+            if (newSize == nullptr)
+                return kResultFalse;
+
+            rect = *newSize;
+
+            if (editor != nullptr)
+                editor->setSize (toLogical (newSize->getWidth()), toLogical (newSize->getHeight()));
+
+            return kResultTrue;
+        }
+
+        tresult PLUGIN_API getSize (ViewRect* size) override
+        {
+            if (size == nullptr || editor == nullptr)
+                return kResultFalse;
+
+            *size = ViewRect (0, 0, toHost (editor->getWidth()), toHost (editor->getHeight()));
+            return kResultTrue;
+        }
+
+        tresult PLUGIN_API canResize() override
+        {
+            return editor != nullptr && editor->isResizable() ? kResultTrue : kResultFalse;
+        }
+
+        tresult PLUGIN_API checkSizeConstraint (ViewRect* rectToCheck) override
+        {
+            if (rectToCheck == nullptr || editor == nullptr)
+                return kResultFalse;
+
+            auto w = toLogical (rectToCheck->getWidth()), h = toLogical (rectToCheck->getHeight());
+            editor->constrainSize (w, h);
+            rectToCheck->right  = rectToCheck->left + toHost (w);
+            rectToCheck->bottom = rectToCheck->top  + toHost (h);
+            return kResultTrue;
+        }
+
+        tresult PLUGIN_API setContentScaleFactor ([[maybe_unused]] const IPlugViewContentScaleSupport::ScaleFactor factor) override
+        {
+           #if JUCE_MAC
+            return kResultFalse;   // macOS: points, and the view reads its own backing scale
+           #else
+            hostSetScale = true;
+
+            if (factor <= 0.0f || approximatelyEqual ((float) factor, scale))
+                return kResultTrue;
+
+            scale = (float) factor;
+
+            if (editor != nullptr)
+            {
+                editor->setScaleFactor (scale);
+
+                if (isAttached)
+                    askHostForSize (editor->getWidth(), editor->getHeight());
+            }
+
+            return kResultTrue;
+           #endif
+        }
+
+    private:
+       #if JUCE_WINDOWS
+        static float dpiScaleOf (HWND w)
+        {
+            // GetDpiForWindow is Windows 10 1607+: looked up, so older systems read the screen's DPI instead
+            using GetDpi = UINT (WINAPI*) (HWND);
+            static const auto getDpi = (GetDpi) (void*) GetProcAddress (GetModuleHandleW (L"user32.dll"), "GetDpiForWindow");
+            UINT dpi = getDpi != nullptr && w != nullptr ? getDpi (w) : 0;
+            if (dpi == 0)
+                if (HDC dc = GetDC (nullptr)) { dpi = (UINT) GetDeviceCaps (dc, LOGPIXELSX); ReleaseDC (nullptr, dc); }
+            return dpi > 0 ? (float) dpi / 96.0f : 1.0f;
+        }
+       #endif
+
+        int toHost (int logical) const     { return roundToInt ((float) logical * scale); }
+        int toLogical (int hostPixels) const { return roundToInt ((float) hostPixels / scale); }
+
+        bool askHostForSize (int w, int h)
+        {
+            if (plugFrame == nullptr)
+                return false;
+
+            ViewRect r (0, 0, toHost (w), toHost (h));
+            return plugFrame->resizeView (this, &r) == kResultTrue;
+        }
+
+        VSTComSmartPtr<JuceVST3EditController> owner;
+        std::unique_ptr<PsNativeEditor> editor;
+        std::optional<ScopedRunLoop> viewRunLoop;
+        float scale = 1.0f;
+        bool isAttached = false, hostSetScale = false;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PsNativeVST3Editor)
+    };
+   #endif
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (JuceVST3EditController)
 };

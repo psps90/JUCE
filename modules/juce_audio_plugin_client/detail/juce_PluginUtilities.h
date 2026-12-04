@@ -44,6 +44,7 @@ struct PluginUtilities
 {
     PluginUtilities() = delete;
 
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: an AudioProcessorEditor on the desktop
     struct FlagsAndWindowsMultiTouch
     {
         FlagsAndWindowsMultiTouch (int d, bool w)
@@ -79,6 +80,8 @@ struct PluginUtilities
         if (auto* peer = editor.getPeer())
             peer->setWindowsCanUseMultiTouch (usesWindowsMultiTouch);
     }
+
+   #endif
 
     static const PluginHostType& getHostType()
     {

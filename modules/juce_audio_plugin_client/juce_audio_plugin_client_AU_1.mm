@@ -75,7 +75,9 @@ JUCE_END_IGNORE_WARNINGS_GCC_LIKE
 #include <juce_audio_basics/native/juce_AudioWorkgroup_mac.h>
 #include <juce_audio_processors_headless/format_types/juce_LegacyAudioParameter.h>
 #include <juce_audio_processors_headless/format_types/juce_AU_Shared.h>
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the headless wrappers host a PsNativeEditor (no juce_gui)
 #include <juce_gui_basics/detail/juce_ComponentPeerHelpers.h>
+#endif
 
 #if JucePlugin_Enable_ARA
  #include <juce_audio_processors_headless/utilities/ARA/juce_AudioProcessor_ARAExtensions.h>
@@ -1696,6 +1698,7 @@ public:
         If/when we add support for multiple editors per processor, we should
         revisit and simplify the ownership here.
     */
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: the JUCE editor (juce::Component); headless: PsAUEditorHolder below
     class EditorCompHolder final : public Component
     {
     public:
@@ -1999,6 +2002,222 @@ public:
             registerClass();
         }
     };
+   #else
+    //==============================================================================
+    /*  PsCodePro: the headless editor. The host asks the Cocoa factory class below (AUCocoaUIBase) for an NSView and
+        gets a container sized to the processor's PsNativeEditor, which adds its own view inside. The host follows
+        the container's frame; when the host changes it, the editor gets the size (after its constraint); when the
+        editor asks for a size, the container AND the host's view above it change, as JUCE's own AU editor does.
+        One editor per processor: a newly created view takes over from an older one (as with JUCE's editor). */
+    struct PsAUEditorHolder
+    {
+        JuceAU* au = nullptr;
+        std::unique_ptr<PsNativeEditor> editor;
+        bool inOwnResize = false;
+    };
+
+    void deleteActiveEditors()
+    {
+        for (int i = activeUIs.size(); --i >= 0;)
+        {
+            id ui = (id) activeUIs.getUnchecked (i);
+
+            if (JuceUIViewClass::getAU (ui) == this)
+                JuceUIViewClass::deleteEditor (ui);
+        }
+    }
+
+    struct JuceUIViewClass final : public ObjCClass<NSView>
+    {
+        JuceUIViewClass()
+            : ObjCClass ("PSAUView_")
+        {
+            addIvar<PsAUEditorHolder*> ("holder");
+
+            addMethod (@selector (dealloc), [] (id self, SEL)
+            {
+                if (activeUIs.contains (self))
+                    shutdown (self);
+
+                sendSuperclassMessage<void> (self, @selector (dealloc));
+            });
+
+            addMethod (@selector (applicationWillTerminate:), [] (id self, SEL, NSNotification*)
+            {
+                shutdown (self);
+            });
+
+            addMethod (@selector (viewDidMoveToWindow), [] (id self, SEL)
+            {
+                if (NSWindow* w = [(NSView*) self window])
+                    [w setAcceptsMouseMovedEvents: YES];
+            });
+
+            addMethod (@selector (mouseDownCanMoveWindow), [] (id, SEL) { return NO; });
+
+            JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wundeclared-selector")
+            addMethod (@selector (clipsToBounds), [] (id, SEL) { return YES; });
+            JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+
+            // the host resized the container: the editor takes the size its constraint allows
+            addMethod (@selector (setFrameSize:), [] (id self, SEL, NSSize size)
+            {
+                sendSuperclassMessage<void> (self, @selector (setFrameSize:), size);
+
+                auto* holder = getHolder (self);
+
+                if (holder == nullptr || holder->editor == nullptr || holder->inOwnResize)
+                    return;
+
+                auto& e = *holder->editor;
+
+                if (! e.isResizable())
+                {
+                    if (roundToInt (size.width) != e.getWidth() || roundToInt (size.height) != e.getHeight())
+                        resizeFromEditor (self, e.getWidth(), e.getHeight());   // keep our own size
+
+                    return;
+                }
+
+                int w = roundToInt (size.width), h = roundToInt (size.height);
+                e.constrainSize (w, h);
+                e.setSize (w, h);
+
+                if (w != roundToInt (size.width) || h != roundToInt (size.height))
+                    resizeFromEditor (self, w, h);
+            });
+
+            registerClass();
+        }
+
+        static NSView* createViewFor (JuceAU* au, PsNativeEditorProvider& provider)
+        {
+            auto editor = provider.createNativeEditor();
+
+            if (editor == nullptr)
+                return nil;
+
+            static JuceUIViewClass cls;
+            auto* view = [[cls.createInstance() initWithFrame: NSMakeRect (0, 0, editor->getWidth(), editor->getHeight())] autorelease];
+
+            auto* holder = new PsAUEditorHolder();
+            holder->au = au;
+            holder->editor = std::move (editor);
+            object_setInstanceVariable (view, "holder", holder);
+
+            holder->editor->requestHostResize = [view] (int w, int h) { return resizeFromEditor (view, w, h); };
+
+            [view setHidden: NO];
+            [view setPostsFrameChangedNotifications: YES];
+
+            [[NSNotificationCenter defaultCenter] addObserver: view
+                                                     selector: @selector (applicationWillTerminate:)
+                                                         name: NSApplicationWillTerminateNotification
+                                                       object: nil];
+            activeUIs.add (view);
+
+            holder->editor->attach ((void*) view);
+            return view;
+        }
+
+        /** The editor (or the container keeping its own size) sets the container's and the host's view's size. */
+        static bool resizeFromEditor (id self, int w, int h)
+        {
+            auto* holder = getHolder (self);
+
+            if (holder == nullptr || holder->editor == nullptr)
+                return false;
+
+            holder->inOwnResize = true;
+
+            [CATransaction begin];
+            [CATransaction setValue: (id) kCFBooleanTrue forKey: kCATransactionDisableActions];
+
+            auto* view = (NSView*) self;
+
+            if (auto* host = [view superview])
+            {
+                auto superRect = [host frame];
+                superRect.size = NSMakeSize (w, h);
+                [host setFrame: superRect];
+            }
+
+            [view setFrame: NSMakeRect (0, 0, w, h)];
+            [CATransaction commit];
+
+            holder->inOwnResize = false;
+            holder->editor->setSize (w, h);
+            return true;
+        }
+
+        static void deleteEditor (id self)
+        {
+            if (auto* holder = getHolder (self))
+            {
+                if (holder->editor != nullptr)
+                {
+                    holder->editor->detach();
+                    holder->editor = nullptr;
+                }
+            }
+        }
+
+        static PsAUEditorHolder* getHolder (id self)    { return getIvar<PsAUEditorHolder*> (self, "holder"); }
+        static JuceAU* getAU (id self)                  { auto* h = getHolder (self); return h != nullptr ? h->au : nullptr; }
+        static PsNativeEditor* getEditor (id self)      { auto* h = getHolder (self); return h != nullptr ? h->editor.get() : nullptr; }
+
+    private:
+        static void shutdown (id self)
+        {
+            [[NSNotificationCenter defaultCenter] removeObserver: self];
+            deleteEditor (self);
+
+            delete getHolder (self);
+            object_setInstanceVariable (self, "holder", nullptr);
+
+            activeUIs.removeFirstMatchingValue (self);
+        }
+    };
+
+    //==============================================================================
+    struct JuceUICreationClass final : public ObjCClass<NSObject>
+    {
+        JuceUICreationClass()
+            : ObjCClass ("PSAUCocoaViewClass_")
+        {
+            addMethod (@selector (interfaceVersion), [] (id, SEL) { return 0; });
+            addMethod (@selector (description), [] (id, SEL)
+            {
+                return [NSString stringWithString: nsStringLiteral (JucePlugin_Name)];
+            });
+
+            addMethod (@selector (uiViewForAudioUnit:withSize:), [] (id, SEL, AudioUnit inAudioUnit, NSSize) -> NSView*
+            {
+                JuceAU* ptr{};
+                UInt32 propertySize = sizeof (ptr);
+
+                if (AudioUnitGetProperty (inAudioUnit, juceFilterObjectPropertyID, kAudioUnitScope_Global, 0,
+                                          &ptr, &propertySize) != noErr
+                     || ptr == nullptr)
+                {
+                    return nil;
+                }
+
+                auto* provider = dynamic_cast<PsNativeEditorProvider*> (ptr->juceFilter.get());
+
+                if (provider == nullptr)
+                    return nil;
+
+                ptr->deleteActiveEditors();   // one editor per processor: the newest view owns it
+                return JuceUIViewClass::createViewFor (ptr, *provider);
+            });
+
+            addProtocol (@protocol (AUCocoaUIBase));
+
+            registerClass();
+        }
+    };
+   #endif
 
 private:
     //==============================================================================
@@ -2126,6 +2345,7 @@ private:
     AudioProcessorParameter* bypassParam = nullptr;
 
     //==============================================================================
+   #if ! JUCE_HEADLESS_PLUGIN_CLIENT   // the JUCE editor's desktop scale (juce_gui)
     static NSRect convertToHostBounds (NSRect pluginRect)
     {
         auto desktopScale = Desktop::getInstance().getGlobalScaleFactor();
@@ -2151,6 +2371,7 @@ private:
                            static_cast<CGFloat> (hostRect.size.width  / desktopScale),
                            static_cast<CGFloat> (hostRect.size.height / desktopScale));
     }
+   #endif
 
     //==============================================================================
     void pullInputAudio (AudioUnitRenderActionFlags& flags, const AudioTimeStamp& timestamp, const UInt32 nFrames) noexcept

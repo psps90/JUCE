@@ -41,7 +41,9 @@
 namespace juce
 {
 
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT   // PsCodePro: no juce_graphics in the headless wrappers
 Image JUCE_API getIconFromApplication (const String&, const int);
+#endif
 
 AudioProcessor::WrapperType PluginHostType::jucePlugInClientCurrentWrapperType = AudioProcessor::wrapperType_Undefined;
 std::function<bool (AudioProcessor&)> PluginHostType::jucePlugInIsRunningInAudioSuiteFn = nullptr;
@@ -78,6 +80,7 @@ bool PluginHostType::isInAAXAudioSuite ([[maybe_unused]] AudioProcessor& process
     return false;
 }
 
+#if ! JUCE_HEADLESS_PLUGIN_CLIENT
 Image PluginHostType::getHostIcon ([[maybe_unused]] int size) const
 {
    #if JucePlugin_Enable_IAA && JucePlugin_Build_Standalone && JUCE_IOS && (! JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP)
@@ -92,6 +95,8 @@ Image PluginHostType::getHostIcon ([[maybe_unused]] int size) const
 
     return Image();
 }
+
+#endif
 
 const char* PluginHostType::getHostDescription() const noexcept
 {
